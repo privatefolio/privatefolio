@@ -10,7 +10,6 @@
   ],
   "ignorePatterns": [
     "public",
-    "src/components/ProChart/charting_library",
     "analyze*"
   ],
   "parserOptions": {
