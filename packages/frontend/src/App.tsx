@@ -42,7 +42,6 @@ const ExtensionsPage = lazy(() => import("./pages/ExtensionsPage/ExtensionsPage"
 const ImportDataPage = lazy(() => import("./pages/ImportDataPage/ImportDataPage"))
 const PlatformPage = lazy(() => import("./pages/PlatformPage/PlatformPage"))
 const PlatformsPage = lazy(() => import("./pages/PlatformsPage/PlatformsPage"))
-const ProChartPage = lazy(() => import("./pages/ProChartPage/ProChartPage"))
 const ServerPage = lazy(() => import("./pages/ServerPage/ServerPage"))
 const TradePage = lazy(() => import("./pages/TradePage/TradePage"))
 const TradesPage = lazy(() => import("./pages/TradesPage/TradesPage"))
@@ -251,7 +250,6 @@ export default function App() {
                   <Route path="extension/:extensionId" element={<ExtensionPage />} />
                   <Route path="platforms" element={<PlatformsPage show />} />
                   <Route path="platform/:platformId" element={<PlatformPage />} />
-                  <Route path="pro-chart" element={<ProChartPage show />} />
                   <Route path="*" element={<FourZeroFourPage show />} />
                 </Route>
                 <Route path="*" element={<Navigate to="/" replace />} />

@@ -8,7 +8,6 @@ import {
   ReceiptLong,
   SdStorageRounded,
   Settings,
-  TimelineRounded,
   Workspaces,
 } from "@mui/icons-material"
 import { MenuItem, Stack, Tooltip } from "@mui/material"
@@ -239,15 +238,6 @@ export const MenuDrawerContents = ({ toggleOpen }: MenuContentsProps) => {
             onClick={toggleOpen}
             shortcutKey="g"
             avatar={<Settings />}
-          />
-          <NavMenuItem
-            value="pro-chart"
-            to={`${activeAccountPath}/pro-chart`}
-            label="Pro chart"
-            aria-label="Visit Pro chart"
-            onClick={toggleOpen}
-            shortcutKey="c"
-            avatar={<TimelineRounded />}
           />
         </Stack>
         <Stack>

@@ -67,7 +67,6 @@ Privatefolio is for: 1) Investment portfolios, 2) Accounting, 3) Tax reporting &
 
 - Time travel through trades to surface the strengths and weaknesses of your portfolio
 - Inspect and compare your historical net worth with no limitations
-- Use advanced TradingView features on your data like indicators, drawing tools, etc.
 - Prepare your tax report or feed data into your AI assistant
 - Extend the project under the AGPL-3.0 license
 
