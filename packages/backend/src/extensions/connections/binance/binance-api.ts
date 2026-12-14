@@ -2,7 +2,7 @@ import { Timestamp } from "src/interfaces"
 import { ONE_DAY } from "src/utils/formatting-utils"
 import { isTestEnvironment } from "src/utils/utils"
 
-import { BASE_URL, BinanceRewardType } from "./binance-settings"
+import { BASE_URL, BinanceRewardType, getBinanceBaseUrl } from "./binance-settings"
 
 async function generateSignature(data: Uint8Array, secret: Uint8Array) {
   if (isTestEnvironment) {
@@ -234,7 +234,7 @@ export class BinanceApi {
     const encodedSecret = encoder.encode(this.apiSecret)
 
     const signature = await generateSignature(encodedData, encodedSecret)
-    const url = `${BASE_URL}${endpoint}?${query}&signature=${signature}`
+    const url = `${getBinanceBaseUrl(endpoint)}${endpoint}?${query}&signature=${signature}`
 
     const res = await fetch(url, {
       headers: { "X-MBX-APIKEY": this.apiKey },
@@ -448,10 +448,9 @@ export class BinanceApi {
   }
 
   async getUsdFuturesPairs(): Promise<Array<BinancePair>> {
-    // const BASE_URL = "https://fapi.binance.com"
     const endpoint = "/fapi/v1/exchangeInfo"
 
-    const data = await fetch(`${BASE_URL}${endpoint}`).then((x) => x.json())
+    const data = await fetch(`${getBinanceBaseUrl(endpoint)}${endpoint}`).then((x) => x.json())
     const symbols: BinancePair[] = data.symbols.map((x) => ({
       baseAsset: x.baseAsset,
       quoteAsset: x.quoteAsset,
@@ -479,10 +478,9 @@ export class BinanceApi {
 
   // eslint-disable-next-line @typescript-eslint/member-ordering
   async getCoinFuturesSymbols(): Promise<Array<BinancePair>> {
-    // const BASE_URL = "https://dapi.binance.com" // TODO9
     const endpoint = "/dapi/v1/exchangeInfo"
 
-    const data = await fetch(`${BASE_URL}${endpoint}`).then((x) => x.json())
+    const data = await fetch(`${getBinanceBaseUrl(endpoint)}${endpoint}`).then((x) => x.json())
     const symbols: BinancePair[] = data.symbols.map((x) => ({
       baseAsset: x.baseAsset,
       quoteAsset: x.quoteAsset,
