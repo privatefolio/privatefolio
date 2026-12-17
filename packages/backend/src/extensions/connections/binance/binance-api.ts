@@ -1,4 +1,11 @@
-import { CoinMClient, MainClient, USDMClient } from "binance"
+import {
+  CoinMClient,
+  MainClient,
+  numberInString,
+  RawAccountTrade,
+  RestClientOptions,
+  USDMClient,
+} from "binance"
 import { Timestamp } from "src/interfaces"
 import { ONE_DAY } from "src/utils/formatting-utils"
 
@@ -7,38 +14,38 @@ import { BinanceRewardType } from "./binance-settings"
 export interface BinanceDeposit {
   address: string
   addressTag: string
-  amount: string
+  amount: numberInString
   coin: string
   confirmTimes: string
-  id: string
+  id?: string
   insertTime: Timestamp
   network: string
   status: number
   transferType: number
   txId: string
-  unlockConfirm: number
-  walletType: number
+  unlockConfirm?: number
+  walletType?: number
 }
 export interface BinanceWithdrawal {
   address: string
-  amount: string
-  applyTime: Timestamp
+  amount: numberInString
+  applyTime: string
   coin: string
-  completeTime: Timestamp
-  confirmNo: number
+  completeTime?: Timestamp
+  confirmNo?: number
   id: string
-  info: string
+  info?: string
   network: string
   status: number
-  transactionFee: string
-  transferType: number
+  transactionFee: numberInString
+  transferType: number | string
   txId: string
-  txKey: string
-  walletType: number
+  txKey?: string
+  walletType?: number
 }
 export interface BinanceTrade {
   baseAsset: string
-  commission: string
+  commission: numberInString
   commissionAsset: string
   id: number
   isBestMatch: boolean
@@ -46,10 +53,10 @@ export interface BinanceTrade {
   isMaker: boolean
   orderId: number
   orderListId: number
-  price: string
-  qty: string
+  price: numberInString
+  qty: numberInString
   quoteAsset: string
-  quoteQty: string
+  quoteQty: numberInString
   symbol: string
   time: Timestamp
 }
@@ -69,28 +76,28 @@ export interface BinanceReward {
   type?: string
 }
 export interface BinanceMarginLoanRepayment {
-  amount: string
+  amount?: numberInString
   asset: string
-  interest: string
-  isolatedSymbol: string
-  principal: string
+  interest?: numberInString
+  isolatedSymbol?: string
+  principal: numberInString
   status: string
   timestamp: Timestamp
   txId: number
 }
 export interface BinanceMarginTrade extends BinanceTrade {
-  isIsolated: boolean
+  isIsolated?: boolean
 }
 export type BinanceMarginTransferType = "ISOLATED_MARGIN" | "CROSS_MARGIN"
 export interface BinanceMarginTransfer {
   amount: string
   asset: string
-  fromSymbol: string
+  fromSymbol?: string
   status: string
   timestamp: Timestamp
-  toSymbol: string
-  transFrom: BinanceMarginTransferType
-  transTo: BinanceMarginTransferType
+  toSymbol?: string
+  transFrom?: string
+  transTo?: string
   txId: number
   type: string
 }
@@ -103,33 +110,33 @@ export interface BinanceMarginLiquidation {
   qty: string
   side: string
   symbol: string
-  time: Timestamp
+  time?: Timestamp
   timeInForce: string
   updatedTime: Timestamp
 }
 export interface BinanceUsdFuturesTrades {
   baseAsset: string
   buyer: boolean
-  commission: string
+  commission: numberInString
   commissionAsset: string
   id: number
   maker: boolean
   orderId: number
   positionSide: string
-  price: string
-  qty: string
+  price: numberInString
+  qty: numberInString
   quoteAsset: string
-  quoteQty: string
-  realizedPnl: string
+  quoteQty: numberInString
+  realizedPnl: numberInString
   side: string
   symbol: string
   time: Timestamp
 }
 export interface BinanceCoinFuturesTrades {
   baseAsset: string
-  baseQty: string
+  baseQty: numberInString
   buyer: boolean
-  commission: string
+  commission: numberInString
   commissionAsset: string
   id: number
   maker: boolean
@@ -137,10 +144,10 @@ export interface BinanceCoinFuturesTrades {
   orderId: number
   pair: string
   positionSide: string
-  price: string
-  qty: string
+  price: numberInString
+  qty: numberInString
   quoteAsset: string
-  realizedPnl: string
+  realizedPnl: numberInString
   side: string
   symbol: string
   time: Timestamp
@@ -150,7 +157,7 @@ export interface BinanceCoinFuturesIncome {
   income: string
   incomeType: string
   info: string
-  symbol: string
+  symbol?: string
   time: Timestamp
   tradeId: string
   tranId: number
@@ -160,37 +167,100 @@ export interface BinanceUsdFuturesIncome {
   income: string
   incomeType: string
   info: string
-  symbol: string
+  symbol?: string
   time: Timestamp
-  tradeId: number
-  tranId: string
+  tradeId: string
+  tranId: number
 }
 
-function toBinanceError(error: unknown) {
-  if (error instanceof Error) return error
-  if (typeof error === "string") return new Error(`Binance: ${error}`)
+interface BinanceApiErrorBody {
+  code?: number
+  headers?: Record<string, unknown>
+  message?: string
+}
 
-  const { code, headers, message } = (error ?? {}) as {
-    code?: number
-    headers?: Record<string, string>
-    message?: string
+function isBinanceApiErrorBody(error: unknown): error is BinanceApiErrorBody {
+  return typeof error === "object" && error !== null && ("code" in error || "message" in error)
+}
+
+/**
+ * The `binance` package rejects failed requests with a plain object
+ * ({ code, message, headers, ... }), while Privatefolio inspects errors through
+ * `String(error)`: pagination aborts on rate limits by looking for "429", the
+ * margin helpers look for "does not exist", and the read-only key check looks for
+ * "-2015". Turning those rejections into `Error("Binance: ...")` keeps that
+ * behaviour, and the error messages users see, unchanged.
+ */
+function toBinanceError(error: unknown): unknown {
+  if (error instanceof Error || typeof error === "string" || !isBinanceApiErrorBody(error)) {
+    return error
   }
+
+  const { code, headers, message } = error
 
   if (code === -1003) {
     const retryAfter = headers?.["retry-after"]
-    return new Error(`Binance: 429 Rate limited${retryAfter ? `, retry after: ${retryAfter}` : ""}`)
+    const suffix = typeof retryAfter === "string" ? `, retry after: ${retryAfter}` : ""
+    return new Error(`Binance: 429 Rate limited${suffix}`)
   }
 
   const prefix = code !== undefined ? `${code} ` : ""
   return new Error(`Binance: ${prefix}${message ?? "Unknown error"}`)
 }
 
-async function call<T>(request: Promise<T>): Promise<T> {
-  try {
-    return await request
-  } catch (error) {
-    throw toBinanceError(error)
+const clientOptions = (apiKey: string, apiSecret: string): RestClientOptions => ({
+  api_key: apiKey,
+  api_secret: apiSecret,
+  filterUndefinedParams: true,
+  recvWindow: 60000,
+})
+
+// Every REST request goes through `_call`, so normalising rejections here keeps the
+// public methods free of per-call error wrappers.
+class SpotClient extends MainClient {
+  override async _call(...args: Parameters<MainClient["_call"]>) {
+    try {
+      return await super._call(...args)
+    } catch (error) {
+      throw toBinanceError(error)
+    }
   }
+
+  constructor(apiKey: string, apiSecret: string) {
+    super(clientOptions(apiKey, apiSecret))
+  }
+}
+
+class UsdFuturesClient extends USDMClient {
+  override async _call(...args: Parameters<USDMClient["_call"]>) {
+    try {
+      return await super._call(...args)
+    } catch (error) {
+      throw toBinanceError(error)
+    }
+  }
+
+  constructor(apiKey: string, apiSecret: string) {
+    super(clientOptions(apiKey, apiSecret))
+  }
+}
+
+class CoinFuturesClient extends CoinMClient {
+  override async _call(...args: Parameters<CoinMClient["_call"]>) {
+    try {
+      return await super._call(...args)
+    } catch (error) {
+      throw toBinanceError(error)
+    }
+  }
+
+  constructor(apiKey: string, apiSecret: string) {
+    super(clientOptions(apiKey, apiSecret))
+  }
+}
+
+function isMissingMarginPairError(error: unknown) {
+  return String(error).includes("does not exist")
 }
 
 export class BinanceApi {
@@ -200,81 +270,75 @@ export class BinanceApi {
 
   // eslint-disable-next-line @typescript-eslint/member-ordering
   constructor(apiKey: string, apiSecret: string) {
-    const options = {
-      api_key: apiKey,
-      api_secret: apiSecret,
-      filterUndefinedParams: true,
-      recvWindow: 60000,
-    }
-
-    this.coinm = new CoinMClient(options)
-    this.spot = new MainClient(options)
-    this.usdm = new USDMClient(options)
+    this.coinm = new CoinFuturesClient(apiKey, apiSecret)
+    this.spot = new SpotClient(apiKey, apiSecret)
+    this.usdm = new UsdFuturesClient(apiKey, apiSecret)
   }
 
   // https://developers.binance.com/docs/wallet/capital/deposite-history
-  async getDeposits(start: Timestamp, end: Timestamp) {
-    const data = await call(this.spot.getDepositHistory({ endTime: end, startTime: start }))
-    return data as unknown as BinanceDeposit[]
+  async getDeposits(start: Timestamp, end: Timestamp): Promise<BinanceDeposit[]> {
+    return await this.spot.getDepositHistory({ endTime: end, startTime: start })
   }
 
   // https://developers.binance.com/docs/wallet/capital/withdraw-history
-  async getWithdrawals(start: number, end: number) {
-    const data = await call(this.spot.getWithdrawHistory({ endTime: end, startTime: start }))
-    return data as unknown as BinanceWithdrawal[]
+  async getWithdrawals(start: number, end: number): Promise<BinanceWithdrawal[]> {
+    return await this.spot.getWithdrawHistory({ endTime: end, startTime: start })
   }
 
   // https://developers.binance.com/docs/binance-spot-api-docs/rest-api/general-endpoints#exchangeInfo
   // eslint-disable-next-line @typescript-eslint/member-ordering
-  async getPairs() {
-    const data = await call(this.spot.getExchangeInfo())
+  async getPairs(): Promise<BinancePair[]> {
+    const data = await this.spot.getExchangeInfo()
 
-    const symbols: BinancePair[] = data.symbols.map((x) => ({
+    return data.symbols.map((x) => ({
       baseAsset: x.baseAsset,
       quoteAsset: x.quoteAsset,
       symbol: x.symbol,
     }))
-    return symbols
   }
 
   // https://developers.binance.com/docs/binance-spot-api-docs/rest-api/account-endpoints#account-trade-list-user_data
-  async getTrades(symbol: BinancePair, start: Timestamp, end: Timestamp) {
-    const data = await call(this.spot.getAccountTradeList({ symbol: symbol.symbol }))
+  async getTrades(symbol: BinancePair, start: Timestamp, end: Timestamp): Promise<BinanceTrade[]> {
+    const data = await this.spot.getAccountTradeList({ symbol: symbol.symbol })
 
-    return (data as unknown as BinanceTrade[])
+    return data
       .map((x) => ({ ...x, baseAsset: symbol.baseAsset, quoteAsset: symbol.quoteAsset }))
-      .filter((x) => x.time > start && x.time < end) as BinanceTrade[]
+      .filter((x) => x.time > start && x.time < end)
   }
 
   // https://developers.binance.com/docs/simple_earn/history/Get-Flexible-Rewards-History
   // eslint-disable-next-line @typescript-eslint/member-ordering
-  async getFlexibleRewards(start: number, end: number, rewardType: BinanceRewardType) {
-    const data = await call(
-      this.spot.getFlexibleRewardsHistory({
-        endTime: end,
-        size: 100,
-        startTime: start,
-        type: rewardType,
-      })
-    )
-    return data.rows as unknown as BinanceReward[]
+  async getFlexibleRewards(
+    start: number,
+    end: number,
+    rewardType: BinanceRewardType
+  ): Promise<BinanceReward[]> {
+    const data = await this.spot.getFlexibleRewardsHistory({
+      endTime: end,
+      size: 100,
+      startTime: start,
+      type: rewardType,
+    })
+    return data.rows
   }
 
   // https://developers.binance.com/docs/simple_earn/history/Get-Locked-Rewards-History
-  async getLockedRewards(start: number, end: number) {
-    const data = await call(
-      this.spot.getLockedRewardsHistory({ endTime: end, size: 100, startTime: start })
-    )
-    return data.rows as unknown as BinanceReward[]
+  async getLockedRewards(start: number, end: number): Promise<BinanceReward[]> {
+    const data = await this.spot.getLockedRewardsHistory({
+      endTime: end,
+      size: 100,
+      startTime: start,
+    })
+    return data.rows
   }
 
   // https://developers.binance.com/docs/margin_trading/borrow-and-repay/Query-Borrow-Repay
   async getMarginLoansAndRepayments(
     start: number,
     end: number,
-    type: string,
+    type: "BORROW" | "REPAY",
     isolatedSymbol?: string
-  ): Promise<Array<BinanceMarginLoanRepayment>> {
+  ): Promise<BinanceMarginLoanRepayment[]> {
     if (isolatedSymbol && end - start > 30 * ONE_DAY) {
       throw new Error("Binance: getMarginLoansAndRepayments: maximum window is 30 days (isolated)")
     }
@@ -283,58 +347,55 @@ export class BinanceApi {
     }
 
     try {
-      const data = await call(
-        this.spot.getMarginAccountBorrowRepayRecords({
-          endTime: end,
-          isolatedSymbol,
-          startTime: start,
-          type: type as "BORROW" | "REPAY",
-        })
-      )
+      const data = await this.spot.getMarginAccountBorrowRepayRecords({
+        endTime: end,
+        isolatedSymbol,
+        startTime: start,
+        type,
+      })
 
-      return (data.rows as unknown as BinanceMarginLoanRepayment[])
+      return data.rows
         .filter((x) => (isolatedSymbol ? x.isolatedSymbol === isolatedSymbol : !x.isolatedSymbol))
         .filter((x) => x.timestamp > start && x.timestamp < end)
     } catch (error) {
-      if (String(error).includes("does not exist"))
-        throw new Error(`Pair ${isolatedSymbol} does not exist`)
+      if (isMissingMarginPairError(error)) throw new Error(`Pair ${isolatedSymbol} does not exist`)
 
       throw error
     }
   }
 
   // https://developers.binance.com/docs/margin_trading/trade/Query-Margin-Account-Trade-List
-  async getMarginTrades(symbol: BinancePair, isIsolated: boolean, start: number, end: number) {
+  async getMarginTrades(
+    symbol: BinancePair,
+    isIsolated: boolean,
+    start: number,
+    end: number
+  ): Promise<BinanceMarginTrade[]> {
     try {
-      const data = await call(
-        this.spot.queryMarginAccountTradeList({
-          isIsolated: isIsolated ? "TRUE" : "FALSE",
-          symbol: symbol.symbol,
-        })
-      )
+      const data: RawAccountTrade[] = await this.spot.queryMarginAccountTradeList({
+        isIsolated: isIsolated ? "TRUE" : "FALSE",
+        symbol: symbol.symbol,
+      })
 
-      return (
-        data.map((x) => ({
-          ...x,
-          baseAsset: symbol.baseAsset,
-          quoteAsset: symbol.quoteAsset,
-        })) as BinanceMarginTrade[]
-      ).filter((x) => x.time > start && x.time < end)
+      return data
+        .map((x) => ({ ...x, baseAsset: symbol.baseAsset, quoteAsset: symbol.quoteAsset }))
+        .filter((x) => x.time > start && x.time < end)
     } catch (error) {
-      if (String(error).includes("does not exist"))
-        throw new Error(`Pair ${symbol.symbol} does not exist`)
+      if (isMissingMarginPairError(error)) throw new Error(`Pair ${symbol.symbol} does not exist`)
 
       throw error
     }
   }
 
   // https://developers.binance.com/docs/margin_trading/transfer
-  async getMarginTransfers(start: number, end: number, isolated: boolean) {
-    const data = await call(
-      this.spot.getCrossMarginTransferHistory({ endTime: end, startTime: start })
-    )
+  async getMarginTransfers(
+    start: number,
+    end: number,
+    isolated: boolean
+  ): Promise<BinanceMarginTransfer[]> {
+    const data = await this.spot.getCrossMarginTransferHistory({ endTime: end, startTime: start })
 
-    return (data.rows as unknown as BinanceMarginTransfer[]).filter((x) =>
+    return data.rows.filter((x) =>
       isolated
         ? x.transFrom === "ISOLATED_MARGIN" || x.transTo === "ISOLATED_MARGIN"
         : x.transFrom === "CROSS_MARGIN" || x.transTo === "CROSS_MARGIN"
@@ -343,99 +404,98 @@ export class BinanceApi {
 
   // https://developers.binance.com/docs/margin_trading/trade
   // eslint-disable-next-line @typescript-eslint/member-ordering
-  async getMarginLiquidation(start: number, end: number, isolatedSymbol?: string) {
+  async getMarginLiquidation(
+    start: number,
+    end: number,
+    isolatedSymbol?: string
+  ): Promise<BinanceMarginLiquidation[]> {
     try {
-      const data = await call(
-        this.spot.getMarginForceLiquidationRecord(
-          isolatedSymbol ? { isolatedSymbol } : { endTime: end, startTime: start }
-        )
+      const data = await this.spot.getMarginForceLiquidationRecord(
+        isolatedSymbol ? { isolatedSymbol } : { endTime: end, startTime: start }
       )
 
-      return (data.rows as unknown as BinanceMarginLiquidation[])
+      return data.rows
         .filter((x) => (isolatedSymbol ? x.isIsolated : !x.isIsolated))
         .filter((x) => x.updatedTime > start && x.updatedTime < end)
     } catch (error) {
-      if (String(error).includes("does not exist"))
-        throw new Error(`Pair ${isolatedSymbol} does not exist`)
+      if (isMissingMarginPairError(error)) throw new Error(`Pair ${isolatedSymbol} does not exist`)
 
       throw error
     }
   }
 
   // https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Exchange-Information
-  async getUsdFuturesPairs(): Promise<Array<BinancePair>> {
-    const data = await call(this.usdm.getExchangeInfo())
+  async getUsdFuturesPairs(): Promise<BinancePair[]> {
+    const data = await this.usdm.getExchangeInfo()
 
-    const symbols: BinancePair[] = data.symbols.map((x) => ({
+    return data.symbols.map((x) => ({
       baseAsset: x.baseAsset,
       quoteAsset: x.quoteAsset,
       symbol: x.symbol,
     }))
-    return symbols
   }
 
   // https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Account-Trade-List
-  async getUsdFuturesTrades(symbol: BinancePair, start: number, end: number) {
-    const data = await call(this.usdm.getAccountTrades({ symbol: symbol.symbol }))
+  async getUsdFuturesTrades(
+    symbol: BinancePair,
+    start: number,
+    end: number
+  ): Promise<BinanceUsdFuturesTrades[]> {
+    const data = await this.usdm.getAccountTrades({ symbol: symbol.symbol })
 
-    return (data as unknown as BinanceUsdFuturesTrades[])
+    return data
       .map((x) => ({ ...x, baseAsset: symbol.baseAsset, quoteAsset: symbol.quoteAsset }))
       .filter((x) => x.time > start && x.time < end)
   }
 
   // https://developers.binance.com/docs/derivatives/coin-margined-futures/market-data/rest-api/Exchange-Information
   // eslint-disable-next-line @typescript-eslint/member-ordering
-  async getCoinFuturesSymbols(): Promise<Array<BinancePair>> {
-    const data = await call(this.coinm.getExchangeInfo())
+  async getCoinFuturesSymbols(): Promise<BinancePair[]> {
+    const data = await this.coinm.getExchangeInfo()
 
-    const symbols: BinancePair[] = data.symbols.map((x) => ({
+    return data.symbols.map((x) => ({
       baseAsset: x.baseAsset,
       quoteAsset: x.quoteAsset,
       symbol: x.pair,
     }))
-    return symbols
   }
 
   // https://developers.binance.com/docs/derivatives/coin-margined-futures/trade/rest-api/Account-Trade-List
-  async getCoinFuturesTrades(symbol: BinancePair, start: number, end: number) {
-    const data = await call(this.coinm.getAccountTrades({ pair: symbol.symbol }))
+  async getCoinFuturesTrades(
+    symbol: BinancePair,
+    start: number,
+    end: number
+  ): Promise<BinanceCoinFuturesTrades[]> {
+    const data = await this.coinm.getAccountTrades({ pair: symbol.symbol })
 
-    return (data as unknown as BinanceCoinFuturesTrades[])
+    return data
       .map((x) => ({ ...x, baseAsset: symbol.baseAsset, quoteAsset: symbol.quoteAsset }))
       .filter((x) => x.time > start && x.time < end)
   }
 
   // https://developers.binance.com/docs/derivatives/coin-margined-futures/account/rest-api/Get-Income-History
   // eslint-disable-next-line @typescript-eslint/member-ordering
-  async getCoinFuturesIncome(start: number, end: number) {
-    const data = await call(
-      this.coinm.getIncomeHistory({ endTime: end, limit: 1000, startTime: start })
-    )
-    return data as unknown as BinanceCoinFuturesIncome[]
+  async getCoinFuturesIncome(start: number, end: number): Promise<BinanceCoinFuturesIncome[]> {
+    return await this.coinm.getIncomeHistory({ endTime: end, limit: 1000, startTime: start })
   }
 
   // https://developers.binance.com/docs/derivatives/usds-margined-futures/account/rest-api/Get-Income-History
-  async getUsdFuturesIncome(start: number, end: number) {
-    const data = await call(
-      this.usdm.getIncomeHistory({ endTime: end, limit: 1000, startTime: start })
-    )
-    return data as unknown as BinanceUsdFuturesIncome[]
+  async getUsdFuturesIncome(start: number, end: number): Promise<BinanceUsdFuturesIncome[]> {
+    return await this.usdm.getIncomeHistory({ endTime: end, limit: 1000, startTime: start })
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering
   async getAccount() {
-    return await call(this.spot.getAccountInformation())
+    return await this.spot.getAccountInformation()
   }
 
   async placeTestOrder() {
-    return await call(
-      this.spot.testNewOrder({
-        quantity: 10,
-        side: "BUY",
-        symbol: "USDCUSDT",
-        type: "MARKET",
-      })
-    )
+    return await this.spot.testNewOrder({
+      quantity: 10,
+      side: "BUY",
+      symbol: "USDCUSDT",
+      type: "MARKET",
+    })
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering

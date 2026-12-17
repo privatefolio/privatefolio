@@ -119,7 +119,7 @@ export function parseUsdFuturesTrade(
 
   const priceBN = incomingBN.div(outgoingBN)
   const tx: Transaction = {
-    fee: commission === "0" ? undefined : commission,
+    fee: commission === "0" ? undefined : String(commission),
     feeAsset: commission === "0" ? undefined : `${platformId}:${commissionAsset}`,
     fileImportId: importId,
     id: txId,
