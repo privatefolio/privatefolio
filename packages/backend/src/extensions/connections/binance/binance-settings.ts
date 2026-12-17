@@ -1,10 +1,5 @@
 import { Timestamp } from "src/interfaces"
 
-import { isServer, isWebWorker } from "../../../utils/utils"
-
-export const BASE_URL =
-  isServer && !isWebWorker ? "https://api.binance.com" : "http://localhost:8080/api.binance.com"
-
 export const BINANCE_WALLET_IDS = [
   "coinFutures",
   "crossMargin",

@@ -34,6 +34,7 @@
     "@privatefolio/commons-node": "^2.0.0-beta.47",
     "ai": "^4.3.16",
     "big.js": "^6.2.1",
+    "binance": "^3.7.0",
     "comlink": "^4.4.2",
     "croner": "^9.0.0",
     "ethers": "^6.9.0",
