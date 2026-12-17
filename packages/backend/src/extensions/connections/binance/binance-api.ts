@@ -1,36 +1,8 @@
+import { CoinMClient, MainClient, USDMClient } from "binance"
 import { Timestamp } from "src/interfaces"
 import { ONE_DAY } from "src/utils/formatting-utils"
-import { isTestEnvironment } from "src/utils/utils"
 
-import { BASE_URL, BinanceRewardType } from "./binance-settings"
-
-async function generateSignature(data: Uint8Array, secret: Uint8Array) {
-  if (isTestEnvironment) {
-    const crypto = await import("crypto")
-    return crypto.createHmac("sha256", Buffer.from(secret)).update(Buffer.from(data)).digest("hex")
-  }
-
-  // Ensure proper ArrayBuffer
-  const secretBuffer =
-    secret.buffer instanceof ArrayBuffer ? secret.buffer : new Uint8Array(secret).buffer
-
-  const dataBuffer = data.buffer instanceof ArrayBuffer ? data.buffer : new Uint8Array(data).buffer
-
-  // eslint-disable-next-line no-restricted-globals
-  const cryptoKey = await self.crypto.subtle.importKey(
-    "raw",
-    secretBuffer,
-    { hash: "SHA-256", name: "HMAC" },
-    false,
-    ["sign"]
-  )
-
-  // eslint-disable-next-line no-restricted-globals
-  const signature = await self.crypto.subtle.sign("HMAC", cryptoKey, dataBuffer)
-  const byteArray = new Uint8Array(signature)
-
-  return Array.from(byteArray, (b) => b.toString(16).padStart(2, "0")).join("")
-}
+import { BinanceRewardType } from "./binance-settings"
 
 export interface BinanceDeposit {
   address: string
@@ -194,96 +166,68 @@ export interface BinanceUsdFuturesIncome {
   tranId: string
 }
 
-function getWeightUsed(headers: Headers) {
-  let weightUsed = "unknown"
-  headers.forEach((value, key) => {
-    if (key.toLowerCase().includes("x-mbx-used") || key.toLowerCase().includes("x-sapi-used")) {
-      weightUsed = `${key} - ${value}`
-    }
-  })
-  return weightUsed
+function toBinanceError(error: unknown) {
+  if (error instanceof Error) return error
+  if (typeof error === "string") return new Error(`Binance: ${error}`)
+
+  const { code, headers, message } = (error ?? {}) as {
+    code?: number
+    headers?: Record<string, string>
+    message?: string
+  }
+
+  if (code === -1003) {
+    const retryAfter = headers?.["retry-after"]
+    return new Error(`Binance: 429 Rate limited${retryAfter ? `, retry after: ${retryAfter}` : ""}`)
+  }
+
+  const prefix = code !== undefined ? `${code} ` : ""
+  return new Error(`Binance: ${prefix}${message ?? "Unknown error"}`)
 }
 
-function getRetryAfter(headers: Headers) {
-  let retryAfter = "unknown"
-  headers.forEach((value, key) => {
-    if (key.toLowerCase().includes("retry-after")) {
-      retryAfter = value
-    }
-  })
-  if (retryAfter === "unknown") return ""
-  return `, retry after: ${retryAfter}`
+async function call<T>(request: Promise<T>): Promise<T> {
+  try {
+    return await request
+  } catch (error) {
+    throw toBinanceError(error)
+  }
 }
 
 export class BinanceApi {
-  private readonly apiKey: string
-  private readonly apiSecret: string
-
-  constructor(apiKey: string, apiSecret: string) {
-    this.apiKey = apiKey
-    this.apiSecret = apiSecret
-  }
+  private readonly coinm: CoinMClient
+  private readonly spot: MainClient
+  private readonly usdm: USDMClient
 
   // eslint-disable-next-line @typescript-eslint/member-ordering
-  async callBinanceApi(endpoint: string, params: URLSearchParams, post = false) {
-    params.set("timestamp", String(Date.now()))
-    params.set("recvWindow", "60000")
-    const query = params.toString()
-    const encoder = new TextEncoder()
-    const encodedData = encoder.encode(query)
-    const encodedSecret = encoder.encode(this.apiSecret)
-
-    const signature = await generateSignature(encodedData, encodedSecret)
-    const url = `${BASE_URL}${endpoint}?${query}&signature=${signature}`
-
-    const res = await fetch(url, {
-      headers: { "X-MBX-APIKEY": this.apiKey },
-      method: post ? "POST" : "GET",
-    })
-
-    // console.log(`Weight used: ${getWeightUsed(res.headers)} ${getRetryAfter(res.headers)}`)
-
-    const data = await res.json()
-
-    if (res.status === 429) {
-      throw new Error(
-        `Binance: 429 Rate limited - Weight used: ${getWeightUsed(res.headers)} ${getRetryAfter(res.headers)}`
-      )
-    }
-    if (res.status !== 200) {
-      throw new Error(`Binance: ${data !== null ? data.msg : `${res.status} ${res.statusText}`}`)
+  constructor(apiKey: string, apiSecret: string) {
+    const options = {
+      api_key: apiKey,
+      api_secret: apiSecret,
+      filterUndefinedParams: true,
+      recvWindow: 60000,
     }
 
-    return data
+    this.coinm = new CoinMClient(options)
+    this.spot = new MainClient(options)
+    this.usdm = new USDMClient(options)
   }
 
   // https://developers.binance.com/docs/wallet/capital/deposite-history
   async getDeposits(start: Timestamp, end: Timestamp) {
-    const endpoint = "/sapi/v1/capital/deposit/hisrec"
-    const params = new URLSearchParams({
-      end: String(end),
-      start: String(start),
-    })
-
-    return (await this.callBinanceApi(endpoint, params)) as BinanceDeposit[]
+    const data = await call(this.spot.getDepositHistory({ endTime: end, startTime: start }))
+    return data as unknown as BinanceDeposit[]
   }
 
   // https://developers.binance.com/docs/wallet/capital/withdraw-history
   async getWithdrawals(start: number, end: number) {
-    const endpoint = "/sapi/v1/capital/withdraw/history"
-    const params = new URLSearchParams({
-      end: String(end),
-      start: String(start),
-    })
-
-    return (await this.callBinanceApi(endpoint, params)) as BinanceWithdrawal[]
+    const data = await call(this.spot.getWithdrawHistory({ endTime: end, startTime: start }))
+    return data as unknown as BinanceWithdrawal[]
   }
 
   // https://developers.binance.com/docs/binance-spot-api-docs/rest-api/general-endpoints#exchangeInfo
   // eslint-disable-next-line @typescript-eslint/member-ordering
   async getPairs() {
-    const endpoint = "/api/v3/exchangeInfo"
-    const data = await fetch(`${BASE_URL}${endpoint}`).then((x) => x.json())
+    const data = await call(this.spot.getExchangeInfo())
 
     const symbols: BinancePair[] = data.symbols.map((x) => ({
       baseAsset: x.baseAsset,
@@ -295,16 +239,9 @@ export class BinanceApi {
 
   // https://developers.binance.com/docs/binance-spot-api-docs/rest-api/account-endpoints#account-trade-list-user_data
   async getTrades(symbol: BinancePair, start: Timestamp, end: Timestamp) {
-    const endpoint = "/api/v3/myTrades"
-    const params = new URLSearchParams({
-      // endTime: String(end),
-      // startTime: String(start),
-      symbol: symbol.symbol,
-    })
+    const data = await call(this.spot.getAccountTradeList({ symbol: symbol.symbol }))
 
-    const data: BinanceTrade[] = await this.callBinanceApi(endpoint, params)
-
-    return data
+    return (data as unknown as BinanceTrade[])
       .map((x) => ({ ...x, baseAsset: symbol.baseAsset, quoteAsset: symbol.quoteAsset }))
       .filter((x) => x.time > start && x.time < end) as BinanceTrade[]
   }
@@ -312,27 +249,23 @@ export class BinanceApi {
   // https://developers.binance.com/docs/simple_earn/history/Get-Flexible-Rewards-History
   // eslint-disable-next-line @typescript-eslint/member-ordering
   async getFlexibleRewards(start: number, end: number, rewardType: BinanceRewardType) {
-    const endpoint = "/sapi/v1/simple-earn/flexible/history/rewardsRecord"
-    const params = new URLSearchParams({
-      end: String(end),
-      start: String(start),
-      type: rewardType,
-    })
-
-    const data = await this.callBinanceApi(endpoint, params)
-    return data.rows as BinanceReward[]
+    const data = await call(
+      this.spot.getFlexibleRewardsHistory({
+        endTime: end,
+        size: 100,
+        startTime: start,
+        type: rewardType,
+      })
+    )
+    return data.rows as unknown as BinanceReward[]
   }
 
   // https://developers.binance.com/docs/simple_earn/history/Get-Locked-Rewards-History
   async getLockedRewards(start: number, end: number) {
-    const endpoint = "/sapi/v1/simple-earn/locked/history/rewardsRecord"
-    const params = new URLSearchParams({
-      end: String(end),
-      start: String(start),
-    })
-
-    const data = await this.callBinanceApi(endpoint, params)
-    return data.rows as BinanceReward[]
+    const data = await call(
+      this.spot.getLockedRewardsHistory({ endTime: end, size: 100, startTime: start })
+    )
+    return data.rows as unknown as BinanceReward[]
   }
 
   // https://developers.binance.com/docs/margin_trading/borrow-and-repay/Query-Borrow-Repay
@@ -342,20 +275,6 @@ export class BinanceApi {
     type: string,
     isolatedSymbol?: string
   ): Promise<Array<BinanceMarginLoanRepayment>> {
-    const endpoint = "/sapi/v1/margin/borrow-repay"
-    const params = isolatedSymbol
-      ? new URLSearchParams({
-          endTime: String(end),
-          isolatedSymbol,
-          startTime: String(start),
-          type,
-        })
-      : new URLSearchParams({
-          endTime: String(end),
-          startTime: String(start),
-          type,
-        })
-
     if (isolatedSymbol && end - start > 30 * ONE_DAY) {
       throw new Error("Binance: getMarginLoansAndRepayments: maximum window is 30 days (isolated)")
     }
@@ -364,9 +283,16 @@ export class BinanceApi {
     }
 
     try {
-      const data = await this.callBinanceApi(endpoint, params)
+      const data = await call(
+        this.spot.getMarginAccountBorrowRepayRecords({
+          endTime: end,
+          isolatedSymbol,
+          startTime: start,
+          type: type as "BORROW" | "REPAY",
+        })
+      )
 
-      return (data.rows as BinanceMarginLoanRepayment[])
+      return (data.rows as unknown as BinanceMarginLoanRepayment[])
         .filter((x) => (isolatedSymbol ? x.isolatedSymbol === isolatedSymbol : !x.isolatedSymbol))
         .filter((x) => x.timestamp > start && x.timestamp < end)
     } catch (error) {
@@ -379,14 +305,13 @@ export class BinanceApi {
 
   // https://developers.binance.com/docs/margin_trading/trade/Query-Margin-Account-Trade-List
   async getMarginTrades(symbol: BinancePair, isIsolated: boolean, start: number, end: number) {
-    const endpoint = "/sapi/v1/margin/myTrades"
-    const params = new URLSearchParams({
-      isIsolated: String(isIsolated),
-      symbol: symbol.symbol,
-    })
-
     try {
-      const data = await this.callBinanceApi(endpoint, params)
+      const data = await call(
+        this.spot.queryMarginAccountTradeList({
+          isIsolated: isIsolated ? "TRUE" : "FALSE",
+          symbol: symbol.symbol,
+        })
+      )
 
       return (
         data.map((x) => ({
@@ -405,15 +330,11 @@ export class BinanceApi {
 
   // https://developers.binance.com/docs/margin_trading/transfer
   async getMarginTransfers(start: number, end: number, isolated: boolean) {
-    const endpoint = "/sapi/v1/margin/transfer"
-    const params = new URLSearchParams({
-      endTime: String(end),
-      startTime: String(start),
-    })
+    const data = await call(
+      this.spot.getCrossMarginTransferHistory({ endTime: end, startTime: start })
+    )
 
-    const data = await this.callBinanceApi(endpoint, params)
-
-    return (data.rows as BinanceMarginTransfer[]).filter((x) =>
+    return (data.rows as unknown as BinanceMarginTransfer[]).filter((x) =>
       isolated
         ? x.transFrom === "ISOLATED_MARGIN" || x.transTo === "ISOLATED_MARGIN"
         : x.transFrom === "CROSS_MARGIN" || x.transTo === "CROSS_MARGIN"
@@ -423,20 +344,14 @@ export class BinanceApi {
   // https://developers.binance.com/docs/margin_trading/trade
   // eslint-disable-next-line @typescript-eslint/member-ordering
   async getMarginLiquidation(start: number, end: number, isolatedSymbol?: string) {
-    const endpoint = "/sapi/v1/margin/forceLiquidationRec"
-    const params = isolatedSymbol
-      ? new URLSearchParams({
-          isolatedSymbol,
-        })
-      : new URLSearchParams({
-          endTime: String(end),
-          startTime: String(start),
-        })
-
     try {
-      const data = await this.callBinanceApi(endpoint, params)
+      const data = await call(
+        this.spot.getMarginForceLiquidationRecord(
+          isolatedSymbol ? { isolatedSymbol } : { endTime: end, startTime: start }
+        )
+      )
 
-      return (data.rows as BinanceMarginLiquidation[])
+      return (data.rows as unknown as BinanceMarginLiquidation[])
         .filter((x) => (isolatedSymbol ? x.isIsolated : !x.isIsolated))
         .filter((x) => x.updatedTime > start && x.updatedTime < end)
     } catch (error) {
@@ -447,11 +362,10 @@ export class BinanceApi {
     }
   }
 
+  // https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Exchange-Information
   async getUsdFuturesPairs(): Promise<Array<BinancePair>> {
-    // const BASE_URL = "https://fapi.binance.com"
-    const endpoint = "/fapi/v1/exchangeInfo"
+    const data = await call(this.usdm.getExchangeInfo())
 
-    const data = await fetch(`${BASE_URL}${endpoint}`).then((x) => x.json())
     const symbols: BinancePair[] = data.symbols.map((x) => ({
       baseAsset: x.baseAsset,
       quoteAsset: x.quoteAsset,
@@ -460,29 +374,20 @@ export class BinanceApi {
     return symbols
   }
 
+  // https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Account-Trade-List
   async getUsdFuturesTrades(symbol: BinancePair, start: number, end: number) {
-    const endpoint = "/fapi/v1/userTrades"
-    const params = new URLSearchParams({
-      end: String(end),
-      start: String(start),
-      symbol: symbol.symbol,
-    })
+    const data = await call(this.usdm.getAccountTrades({ symbol: symbol.symbol }))
 
-    const data = await this.callBinanceApi(endpoint, params)
-
-    return data.map((x) => ({
-      ...x,
-      baseAsset: symbol.baseAsset,
-      quoteAsset: symbol.quoteAsset,
-    })) as BinanceUsdFuturesTrades[]
+    return (data as unknown as BinanceUsdFuturesTrades[])
+      .map((x) => ({ ...x, baseAsset: symbol.baseAsset, quoteAsset: symbol.quoteAsset }))
+      .filter((x) => x.time > start && x.time < end)
   }
 
+  // https://developers.binance.com/docs/derivatives/coin-margined-futures/market-data/rest-api/Exchange-Information
   // eslint-disable-next-line @typescript-eslint/member-ordering
   async getCoinFuturesSymbols(): Promise<Array<BinancePair>> {
-    // const BASE_URL = "https://dapi.binance.com" // TODO9
-    const endpoint = "/dapi/v1/exchangeInfo"
+    const data = await call(this.coinm.getExchangeInfo())
 
-    const data = await fetch(`${BASE_URL}${endpoint}`).then((x) => x.json())
     const symbols: BinancePair[] = data.symbols.map((x) => ({
       baseAsset: x.baseAsset,
       quoteAsset: x.quoteAsset,
@@ -491,66 +396,46 @@ export class BinanceApi {
     return symbols
   }
 
+  // https://developers.binance.com/docs/derivatives/coin-margined-futures/trade/rest-api/Account-Trade-List
   async getCoinFuturesTrades(symbol: BinancePair, start: number, end: number) {
-    const endpoint = "/dapi/v1/userTrades"
-    const params = new URLSearchParams({
-      end: String(end),
-      pair: symbol.symbol,
-      start: String(start),
-    })
+    const data = await call(this.coinm.getAccountTrades({ pair: symbol.symbol }))
 
-    const data = await this.callBinanceApi(endpoint, params)
-
-    return data.map((x) => ({
-      ...x,
-      baseAsset: symbol.baseAsset,
-      quoteAsset: symbol.quoteAsset,
-    })) as BinanceCoinFuturesTrades[]
+    return (data as unknown as BinanceCoinFuturesTrades[])
+      .map((x) => ({ ...x, baseAsset: symbol.baseAsset, quoteAsset: symbol.quoteAsset }))
+      .filter((x) => x.time > start && x.time < end)
   }
 
+  // https://developers.binance.com/docs/derivatives/coin-margined-futures/account/rest-api/Get-Income-History
   // eslint-disable-next-line @typescript-eslint/member-ordering
   async getCoinFuturesIncome(start: number, end: number) {
-    const endpoint = "/dapi/v1/income"
-    const params = new URLSearchParams({
-      end: String(end),
-      start: String(start),
-    })
-
-    const data = await this.callBinanceApi(endpoint, params)
-
-    return data as BinanceCoinFuturesIncome[]
+    const data = await call(
+      this.coinm.getIncomeHistory({ endTime: end, limit: 1000, startTime: start })
+    )
+    return data as unknown as BinanceCoinFuturesIncome[]
   }
 
+  // https://developers.binance.com/docs/derivatives/usds-margined-futures/account/rest-api/Get-Income-History
   async getUsdFuturesIncome(start: number, end: number) {
-    const endpoint = "/fapi/v1/income"
-    const params = new URLSearchParams({
-      end: String(end),
-      start: String(start),
-    })
-
-    const data = await this.callBinanceApi(endpoint, params)
-
-    return data as BinanceUsdFuturesIncome[]
+    const data = await call(
+      this.usdm.getIncomeHistory({ endTime: end, limit: 1000, startTime: start })
+    )
+    return data as unknown as BinanceUsdFuturesIncome[]
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering
   async getAccount() {
-    const endpoint = "/api/v3/account"
-    const params = new URLSearchParams()
-
-    return await this.callBinanceApi(endpoint, params)
+    return await call(this.spot.getAccountInformation())
   }
 
   async placeTestOrder() {
-    const endpoint = "/api/v3/order/test"
-    const params = new URLSearchParams({
-      quantity: "10",
-      side: "BUY",
-      symbol: "USDCUSDT",
-      type: "MARKET",
-    })
-
-    return await this.callBinanceApi(endpoint, params, true)
+    return await call(
+      this.spot.testNewOrder({
+        quantity: 10,
+        side: "BUY",
+        symbol: "USDCUSDT",
+        type: "MARKET",
+      })
+    )
   }
 
   // eslint-disable-next-line @typescript-eslint/member-ordering
